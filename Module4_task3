@@ -1,0 +1,307 @@
+package com.example.module4_task3
+
+import android.os.Bundle
+import android.content.Context
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.*
+import org.json.JSONArray
+
+// Модель репозитория
+data class Repository(
+    val id: Int,
+    val fullName: String,
+    val description: String,
+    val stars: Int,
+    val language: String
+)
+
+// Чтение репозиториев из JSON
+suspend fun loadRepositories(
+    context: Context
+): List<Repository> = withContext(Dispatchers.IO) {
+
+    val json = context.resources
+        .openRawResource(R.raw.github_repos)
+        .bufferedReader()
+        .use { it.readText() }
+
+    val array = JSONArray(json)
+
+    List(array.length()) { index ->
+        val item = array.getJSONObject(index)
+
+        Repository(
+            id = item.getInt("id"),
+            fullName = item.getString("full_name"),
+            description = item.getString("description"),
+            stars = item.getInt("stargazers_count"),
+            language = item.getString("language")
+        )
+    }
+}
+
+class MainActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        setContent {
+            MaterialTheme {
+                RepositorySearchScreen()
+            }
+        }
+    }
+}
+
+@Composable
+fun RepositorySearchScreen() {
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var query by remember {
+        mutableStateOf("")
+    }
+
+    var allRepositories by remember {
+        mutableStateOf<List<Repository>>(emptyList())
+    }
+
+    var results by remember {
+        mutableStateOf<List<Repository>>(emptyList())
+    }
+
+    var isLoading by remember {
+        mutableStateOf(true)
+    }
+
+    var isInitialized by remember {
+        mutableStateOf(false)
+    }
+
+    var error by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var searchJob by remember {
+        mutableStateOf<Job?>(null)
+    }
+
+    // Первоначальная загрузка данных
+    LaunchedEffect(Unit) {
+        try {
+            allRepositories = loadRepositories(context)
+            results = allRepositories
+            isInitialized = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = "Ошибка чтения данных: ${e.message}"
+        } finally {
+            isLoading = false
+        }
+    }
+
+    // Поиск с debounce
+    fun search(text: String) {
+
+        // Отмена предыдущего поиска
+        searchJob?.cancel()
+
+        isLoading = true
+
+        searchJob = scope.launch {
+
+            // Ожидание окончания ввода
+            delay(400)
+
+            // Имитация сетевого запроса
+            delay(600)
+
+            val filtered = withContext(
+                Dispatchers.Default
+            ) {
+                val normalized = text.trim()
+
+                allRepositories.filter { repo ->
+                    repo.fullName.contains(
+                        normalized, ignoreCase = true
+                    ) ||
+                            repo.description.contains(
+                                normalized, ignoreCase = true
+                            ) ||
+                            repo.language.contains(
+                                normalized, ignoreCase = true
+                            )
+                }
+            }
+
+            results = filtered
+            isLoading = false
+        }
+    }
+
+    Scaffold { paddingValues ->
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues)
+                .padding(16.dp)
+        ) {
+
+            Text(
+                text = "GitHub Search",
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            OutlinedTextField(
+                value = query,
+                onValueChange = { newValue ->
+                    query = newValue
+                    search(newValue)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = {
+                    Text("Поиск репозиториев")
+                },
+                placeholder = {
+                    Text("Например, Kotlin")
+                },
+                enabled = isInitialized,
+                singleLine = true,
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        TextButton(
+                            onClick = {
+                                query = ""
+                                search("")
+                            }
+                        ) {
+                            Text("✕")
+                        }
+                    }
+                }
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            when {
+
+                error != null -> {
+                    Text(
+                        text = error.orEmpty(),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                isLoading -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                }
+
+                results.isEmpty() -> {
+                    Text("Репозитории не найдены")
+                }
+
+                else -> {
+
+                    Text(
+                        text = "Найдено репозиториев: ${results.size}",
+                        fontSize = 14.sp,
+                        color = MaterialTheme
+                            .colorScheme.onSurfaceVariant
+                    )
+
+                    Spacer(Modifier.height(12.dp))
+
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement =
+                            Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(
+                            items = results,
+                            key = { it.id }
+                        ) { repository ->
+
+                            RepositoryCard(repository)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RepositoryCard(repository: Repository) {
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme
+                .colorScheme.surfaceVariant
+        )
+    ) {
+
+        Column(
+            modifier = Modifier.padding(16.dp)
+        ) {
+
+            Text(
+                text = repository.fullName,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            Text(
+                text = repository.description,
+                fontSize = 14.sp
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement =
+                    Arrangement.SpaceBetween
+            ) {
+
+                Text(
+                    text = repository.language,
+                    fontSize = 13.sp
+                )
+
+                Text(
+                    text = "★ ${repository.stars}",
+                    fontSize = 13.sp
+                )
+            }
+        }
+    }
+}
