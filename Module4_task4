@@ -1,0 +1,592 @@
+package com.example.module4_task4
+
+import android.content.Context
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.*
+import org.json.JSONArray
+import kotlin.random.Random
+
+// Модели данных
+
+data class Post(
+    val id: Int,
+    val userId: Int,
+    val author: String,
+    val title: String,
+    val body: String,
+    val avatarUrl: String
+)
+
+data class Comment(
+    val postId: Int,
+    val id: Int,
+    val name: String,
+    val body: String
+)
+
+// Состояния загрузки
+
+sealed class LoadState<out T> {
+    object Loading : LoadState<Nothing>()
+
+    data class Ready<T>(
+        val data: T
+    ) : LoadState<T>()
+
+    data class Error(
+        val message: String
+    ) : LoadState<Nothing>()
+}
+
+// Состояние отдельной публикации
+
+data class PostState(
+    val post: Post,
+    val avatar: LoadState<Color> = LoadState.Loading,
+    val comments: LoadState<List<Comment>> =
+        LoadState.Loading
+)
+
+// Чтение JSON
+
+suspend fun readJson(
+    context: Context,
+    resourceId: Int
+): JSONArray = withContext(Dispatchers.IO) {
+    val text = context.resources
+        .openRawResource(resourceId)
+        .bufferedReader()
+        .use { it.readText() }
+
+    JSONArray(text)
+}
+
+// Загрузка публикаций
+
+suspend fun loadPosts(
+    context: Context
+): List<Post> = withContext(Dispatchers.IO) {
+
+    val array = readJson(
+        context,
+        R.raw.social_posts
+    )
+
+    List(array.length()) { index ->
+        val item = array.getJSONObject(index)
+
+        Post(
+            id = item.getInt("id"),
+            userId = item.getInt("userId"),
+            author = item.getString("author"),
+            title = item.getString("title"),
+            body = item.getString("body"),
+            avatarUrl = item.getString("avatarUrl")
+        )
+    }
+}
+
+// Имитация случайного сбоя
+
+fun checkFailure() {
+    if (Random.nextInt(5) == 0) {
+        throw IllegalStateException(
+            "Ошибка загрузки"
+        )
+    }
+}
+
+// Загрузка аватарки
+
+suspend fun loadAvatar(post: Post): Color {
+    delay(Random.nextLong(800, 2200))
+
+    checkFailure()
+
+    return Color(
+        android.graphics.Color.parseColor(
+            post.avatarUrl
+        )
+    )
+}
+
+// Загрузка комментариев
+
+suspend fun loadComments(
+    context: Context,
+    postId: Int
+): List<Comment> {
+
+    delay(Random.nextLong(1500, 3500))
+
+    checkFailure()
+
+    return withContext(Dispatchers.IO) {
+
+        val array = readJson(
+            context,
+            R.raw.comments
+        )
+
+        List(array.length()) { index ->
+            val item = array.getJSONObject(index)
+
+            Comment(
+                postId = item.getInt("postId"),
+                id = item.getInt("id"),
+                name = item.getString("name"),
+                body = item.getString("body")
+            )
+        }.filter { it.postId == postId }
+    }
+}
+
+// Безопасная загрузка данных
+
+suspend fun <T> safeLoad(
+    action: suspend () -> T
+): LoadState<T> {
+
+    return try {
+        LoadState.Ready(action())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        LoadState.Error(
+            e.message ?: "Неизвестная ошибка"
+        )
+    }
+}
+
+// Главная Activity
+
+class MainActivity : ComponentActivity() {
+
+    override fun onCreate(
+        savedInstanceState: Bundle?
+    ) {
+        super.onCreate(savedInstanceState)
+
+        setContent {
+            MaterialTheme {
+                SocialFeedScreen()
+            }
+        }
+    }
+}
+
+// Экран социальной ленты
+
+@Composable
+fun SocialFeedScreen() {
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val posts = remember {
+        mutableStateListOf<PostState>()
+    }
+
+    var loadingJob by remember {
+        mutableStateOf<Job?>(null)
+    }
+
+    var isLoading by remember {
+        mutableStateOf(false)
+    }
+
+    var error by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    // Запуск и обновление загрузки
+
+    fun refreshFeed() {
+
+        loadingJob?.cancel()
+
+        posts.clear()
+        error = null
+        isLoading = true
+
+        loadingJob = scope.launch {
+
+            try {
+
+                val loadedPosts = loadPosts(context)
+
+                posts.addAll(
+                    loadedPosts.map {
+                        PostState(post = it)
+                    }
+                )
+
+                // Независимая загрузка каждого поста
+
+                coroutineScope {
+
+                    loadedPosts.forEachIndexed {
+                            index, post ->
+
+                        launch {
+
+                            coroutineScope {
+
+                                val avatarTask = async {
+
+                                    val result = safeLoad {
+                                        loadAvatar(post)
+                                    }
+
+                                    posts[index] =
+                                        posts[index].copy(
+                                            avatar = result
+                                        )
+                                }
+
+                                val commentsTask = async {
+
+                                    val result = safeLoad {
+                                        loadComments(
+                                            context,
+                                            post.id
+                                        )
+                                    }
+
+                                    posts[index] =
+                                        posts[index].copy(
+                                            comments = result
+                                        )
+                                }
+
+                                awaitAll(
+                                    avatarTask,
+                                    commentsTask
+                                )
+                            }
+                        }
+                    }
+                }
+
+                isLoading = false
+
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message
+                isLoading = false
+            }
+        }
+    }
+
+    // Первоначальная загрузка
+
+    LaunchedEffect(Unit) {
+        refreshFeed()
+    }
+
+    Scaffold { paddingValues ->
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues)
+                .padding(16.dp)
+        ) {
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement =
+                    Arrangement.SpaceBetween,
+                verticalAlignment =
+                    Alignment.CenterVertically
+            ) {
+
+                Text(
+                    text = "Социальная лента",
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+
+                Button(
+                    onClick = { refreshFeed() }
+                ) {
+                    Text("Обновить")
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            Text(
+                text = "Публикаций: ${posts.size}",
+                fontSize = 14.sp
+            )
+
+            if (isLoading) {
+
+                Spacer(Modifier.height(8.dp))
+
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            error?.let {
+
+                Text(
+                    text = "Ошибка: $it",
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement =
+                    Arrangement.spacedBy(12.dp)
+            ) {
+
+                items(
+                    items = posts,
+                    key = { it.post.id }
+                ) { state ->
+
+                    PostCard(state)
+                }
+            }
+        }
+    }
+}
+
+// Карточка публикации
+
+@Composable
+fun PostCard(state: PostState) {
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme
+                .colorScheme.surfaceVariant
+        )
+    ) {
+
+        Column(
+            modifier = Modifier.padding(16.dp)
+        ) {
+
+            Row(
+                verticalAlignment =
+                    Alignment.CenterVertically
+            ) {
+
+                AvatarView(
+                    state.avatar,
+                    state.post.author
+                )
+
+                Spacer(Modifier.width(12.dp))
+
+                Column {
+
+                    Text(
+                        text = state.post.author,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    )
+
+                    val hasError =
+                        state.avatar is LoadState.Error ||
+                        state.comments is LoadState.Error
+
+                    val loading =
+                        state.avatar is LoadState.Loading ||
+                        state.comments is LoadState.Loading
+
+                    val status = when {
+                        hasError -> "Error — ошибка"
+                        loading -> "Loading — загрузка"
+                        else -> "Ready — готово"
+                    }
+
+                    Text(
+                        text = status,
+                        fontSize = 12.sp,
+                        color = when {
+                            hasError -> Color(0xFFB3261E)
+                            loading -> Color(0xFF967020)
+                            else -> Color(0xFF28834F)
+                        }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            Text(
+                text = state.post.title,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            Spacer(Modifier.height(6.dp))
+
+            Text(
+                text = state.post.body,
+                fontSize = 14.sp
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            HorizontalDivider()
+
+            Spacer(Modifier.height(12.dp))
+
+            CommentsView(state.comments)
+        }
+    }
+}
+
+// Отображение аватарки
+
+@Composable
+fun AvatarView(
+    state: LoadState<Color>,
+    author: String
+) {
+
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .background(
+                color = when (state) {
+                    is LoadState.Ready -> state.data
+                    else -> Color.LightGray
+                },
+                shape = CircleShape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+
+        when (state) {
+
+            LoadState.Loading -> {
+
+                CircularProgressIndicator(
+                    modifier = Modifier.size(24.dp),
+                    strokeWidth = 2.dp
+                )
+            }
+
+            is LoadState.Ready -> {
+
+                val initials = author
+                    .split(" ")
+                    .filter { it.isNotBlank() }
+                    .take(2)
+                    .joinToString("") {
+                        it.first().toString()
+                    }
+
+                Text(
+                    text = initials,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            is LoadState.Error -> {
+
+                Text(
+                    text = "!",
+                    color = Color.Red,
+                    fontSize = 24.sp
+                )
+            }
+        }
+    }
+}
+
+// Отображение комментариев
+
+@Composable
+fun CommentsView(
+    state: LoadState<List<Comment>>
+) {
+
+    when (state) {
+
+        LoadState.Loading -> {
+
+            Row(
+                verticalAlignment =
+                    Alignment.CenterVertically
+            ) {
+
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp
+                )
+
+                Spacer(Modifier.width(8.dp))
+
+                Text(
+                    text = "Загрузка комментариев...",
+                    fontSize = 13.sp
+                )
+            }
+        }
+
+        is LoadState.Error -> {
+
+            Text(
+                text = "Не удалось загрузить комментарии",
+                color = MaterialTheme.colorScheme.error,
+                fontSize = 13.sp
+            )
+        }
+
+        is LoadState.Ready -> {
+
+            Text(
+                text = "Комментарии (${state.data.size})",
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp
+            )
+
+            state.data.forEach { comment ->
+
+                Spacer(Modifier.height(8.dp))
+
+                Text(
+                    text = comment.name,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 13.sp
+                )
+
+                Text(
+                    text = comment.body,
+                    fontSize = 13.sp
+                )
+            }
+        }
+    }
+}
